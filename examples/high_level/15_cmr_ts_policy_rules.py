@@ -13,14 +13,22 @@ Run from the repository root:
 
     python -m examples.high_level.15_cmr_ts_policy_rules
     python -m examples.high_level.15_cmr_ts_policy_rules --dataset mit_bih
+
+The rules (raw, simplified, pruned), their sizes, the pretraining quality
+and the test metrics are saved as ``policy_report.json`` in the run's log
+directory (summarize a sweep with ``cluster/collect.py``).
 """
 
 import argparse
 import importlib
+import json
+import statistics
 import time
+from pathlib import Path
 
 import torch
 from pytorch_lightning import Trainer
+from pytorch_lightning.loggers import CSVLogger
 
 from torch_concepts import seed_everything
 from torch_concepts.nn import (
@@ -76,23 +84,37 @@ def build_rule_decoder(args, annotations, task_names, length, train_loader):
           f"reconstruction exact {quality['exact']:.2f}, canonical {quality['canonical']:.2f}, "
           f"similarity {quality['similarity']:.3f} ({time.time() - start:.0f}s)")
 
-    return PolicyRuleDecoder(
+    decoder = PolicyRuleDecoder(
         annotations, task_names, args.n_rules, policy, embedding=embedding,
         sampler=sampler, n_samples=args.n_samples,
     )
+    pretraining = dict(quality, nll_start=history[0], nll_end=history[-1],
+                       vocab_size=grammar.vocab_size, time_grid=list(grammar.time_grid))
+    return decoder, pretraining
 
 
-def print_rules(model, rulebook, traces) -> None:
+def rule_records(model, traces):
     """Greedy rules: as decoded, simplified (same satisfaction on every trace),
     and pruned on the training traces (same satisfaction on those traces)."""
     names = model.annotations.labels
-    print("\nlearned rules (greedy decoding; raw -> simplified -> pruned on train traces):")
+    records = []
     for rule in model.rule_decoder.export_rules():
         pruned = prune(rule["formula"], traces)
-        print(f"  {rule['task']} / rule {rule['rule']}")
-        print(f"    raw        [{size(rule['formula']):>2}] {rule['raw_text']}")
-        print(f"    simplified [{size(rule['simplified']):>2}] {rule['text']}")
-        print(f"    pruned     [{size(pruned):>2}] {format_formula(pruned, names)}")
+        records.append({
+            "task": rule["task"], "rule": rule["rule"],
+            "raw": rule["raw_text"], "raw_size": size(rule["formula"]),
+            "simplified": rule["text"], "simplified_size": size(rule["simplified"]),
+            "pruned": format_formula(pruned, names), "pruned_size": size(pruned),
+        })
+    return records
+
+
+def print_rules(records, rulebook) -> None:
+    print("\nlearned rules (greedy decoding; raw -> simplified -> pruned on train traces):")
+    for record in records:
+        print(f"  {record['task']} / rule {record['rule']}")
+        for kind in ("raw", "simplified", "pruned"):
+            print(f"    {kind:<10} [{record[kind + '_size']:>2}] {record[kind]}")
     if rulebook:
         print("\nreference rules:")
         for rule in rulebook:
@@ -137,11 +159,11 @@ def main() -> None:
     data = _data.predator_prey_data if args.dataset == "predator_prey" else _data.mit_bih_data
     annotations, task_names, input_size, length, loaders, rulebook = data(args)
 
+    decoder, pretraining = build_rule_decoder(args, annotations, task_names, length, loaders[0])
     model = ConceptMemoryReasonerTS(
         input_size=input_size, annotations=annotations, task_names=task_names,
         n_rules=args.n_rules, latent_size=args.latent_size, encoder_kind="gru",
-        encoder_bidirectional=True,
-        rule_decoder=build_rule_decoder(args, annotations, task_names, length, loaders[0]),
+        encoder_bidirectional=True, rule_decoder=decoder,
     )
     learner = TemporalCMRLearner(
         model, concept_source=args.concept_source, entropy_weight=args.entropy_weight,
@@ -157,12 +179,39 @@ def main() -> None:
     )
     trainer.fit(learner, loaders[0], loaders[1])
     trainer.test(learner, loaders[2], verbose=False)
-    print_rules(model, rulebook, reference_traces(loaders[0], args.n_reference))
+    records = rule_records(model, reference_traces(loaders[0], args.n_reference))
+    print_rules(records, rulebook)
     print("\ntest metrics (majority-class accuracy in brackets):")
     for task, values in learner.test_metrics.items():
         auroc = f"{values['auroc']:.3f}" if "auroc" in values else "  n/a"
         print(f"  {task:<24} acc={values['acc']:.3f} [{values['majority_acc']:.3f}]  "
               f"f1={values['f1']:.3f}  auroc={auroc}")
+
+    write_report(args, trainer, name, {
+        "config": {k: v for k, v in vars(args).items() if k not in ("data_root", "log_dir")},
+        "pretraining": pretraining,
+        "tasks": learner.test_metrics,
+        "task_auroc": _mean(v.get("auroc") for v in learner.test_metrics.values()),
+        "rule_size": {kind: _mean(r[kind + "_size"] for r in records)
+                      for kind in ("raw", "simplified", "pruned")},
+        "rules": records,
+    })
+
+
+def _mean(values):
+    values = [v for v in values if v is not None and v == v]
+    return statistics.mean(values) if values else None
+
+
+def write_report(args, trainer, name, report) -> None:
+    if isinstance(trainer.logger, CSVLogger):  # <log-dir>/<run>/version_N
+        out = Path(trainer.logger.log_dir) / "policy_report.json"
+    else:  # W&B shares its save_dir between runs
+        run = f"{args.run_name}_{name}" if args.run_name else name
+        out = Path(args.log_dir) / run / "policy_report.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, default=float))
+    print(f"\nreport: {out}")
 
 
 if __name__ == "__main__":
