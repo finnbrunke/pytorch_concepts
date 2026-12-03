@@ -8,7 +8,9 @@ REINFORCE needs (:mod:`.reinforce`).
 
 :func:`pretrain_policy` teaches it to invert a :class:`SemanticEmbedding`:
 given the embedding of a random formula, write that formula (teacher
-forcing). Afterwards nearby embeddings decode to formulas that behave alike.
+forcing), by default in its canonical form (:func:`.simplify.canonical`), so
+formulas with equal robustness, and hence equal embeddings, share one target.
+Afterwards nearby embeddings decode to formulas that behave alike.
 """
 
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from torch import nn
 
 from .embedding import SemanticEmbedding
 from .formula import Formula, Grammar
+from .simplify import canonical
 
 
 @dataclass
@@ -135,8 +138,14 @@ def pretrain_policy(
     learning_rate: float = 3e-3,
     noise: float = 0.1,
     generator: Optional[torch.Generator] = None,
+    canonicalize: bool = True,
 ) -> List[float]:
     """Train ``policy`` to write each formula from its embedding.
+
+    With ``canonicalize`` the policy learns to write the canonical form of
+    each formula (same robustness, so the same embedding), as long as the
+    grammar can write it. Without it, equivalent spellings of one formula
+    are conflicting targets for the same embedding.
 
     Gaussian ``noise`` (in embedding units) on the inputs teaches the policy
     to decode the neighbourhood of each formula too, which is where
@@ -147,6 +156,8 @@ def pretrain_policy(
     """
     generator = generator or torch.Generator().manual_seed(0)
     device = next(policy.parameters()).device
+    if canonicalize:
+        formulas = [canonical(formula, policy.grammar) for formula in formulas]
     targets = embedding(list(formulas)).to(device)
     optimizer = torch.optim.Adam(policy.parameters(), lr=learning_rate)
     history = []
@@ -172,14 +183,18 @@ def reconstruction_quality(policy: FormulaPolicy, embedding: SemanticEmbedding,
                    formulas: Sequence[Formula]) -> Dict[str, float]:
     """How well greedy decoding inverts the embedding on ``formulas``.
 
-    ``exact``: share decoded to the identical formula; ``similarity``: mean
-    semantic similarity (:meth:`SemanticEmbedding.similarity`) between each
-    formula and its decoding, which is 1 for equivalent formulas.
+    ``exact``: share decoded to the identical formula; ``canonical``: share
+    whose decoding has the same canonical form (equal robustness by the
+    rewrites of :mod:`.simplify`); ``similarity``: mean semantic similarity
+    (:meth:`SemanticEmbedding.similarity`) between each formula and its
+    decoding, which is 1 for equivalent formulas.
     """
     device = next(policy.parameters()).device
     decoded = policy.greedy(embedding(list(formulas)).to(device)).formulas
     similarity = embedding.similarity(formulas, decoded).diagonal()
+    same = [canonical(a) == canonical(b) for a, b in zip(formulas, decoded)]
     return {
         "exact": sum(a == b for a, b in zip(formulas, decoded)) / len(formulas),
+        "canonical": sum(same) / len(formulas),
         "similarity": similarity.mean().item(),
     }

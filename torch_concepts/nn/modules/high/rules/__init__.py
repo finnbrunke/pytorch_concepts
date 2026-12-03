@@ -16,7 +16,7 @@ from .interpreter import robustness
 from .policy import FormulaPolicy, PolicySample, pretrain_policy, reconstruction_quality
 from .reinforce import PolicyRuleDecoder, RuleDraws, per_draw_task_loss, reinforce_loss
 from .sampler import FormulaSampler
-from .simplify import prune, simplify
+from .simplify import canonical, prune, simplified_size, simplify
 from .snf import TEMPLATES, SNFConfig, SNFRuleDecoder, format_rule
 
 __all__ = [
@@ -26,5 +26,5 @@ __all__ = [
     "robustness", "FormulaSampler", "SemanticEmbedding", "random_traces",
     "FormulaPolicy", "PolicySample", "pretrain_policy", "reconstruction_quality",
     "PolicyRuleDecoder", "RuleDraws", "per_draw_task_loss", "reinforce_loss",
-    "prune", "simplify",
+    "canonical", "prune", "simplified_size", "simplify",
 ]

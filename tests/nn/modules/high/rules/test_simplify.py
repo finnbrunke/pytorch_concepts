@@ -6,6 +6,7 @@ from torch_concepts.nn.modules.high.rules import (
     And,
     Atom,
     Constant,
+    canonical,
     Eventually,
     FormulaSampler,
     Grammar,
@@ -68,6 +69,7 @@ def test_simplify_is_idempotent(formulas):
     (Or(A, And(Atom(0, 0.25), B)), "c0 > 0.50 or (c0 > 0.25 and c1 > 0.50)"),  # not implied
     (Eventually(Eventually(A, 1, 3), 2, 4), "F[3,7] c0 > 0.50"),
     (Always(A, 0, 0), "c0 > 0.50"),
+    (And(A, Always(Atom(0, 0.25, above=False), 1, 2)), "c0 > 0.50 and G[1,2] c0 < 0.25"),
     (And(Always(A, 1, 3), Always(B, 1, 3)), "G[1,3] (c0 > 0.50 and c1 > 0.50)"),
 ])
 def test_exact_rewrites(formula, expected):
@@ -78,6 +80,8 @@ def test_exact_rewrites(formula, expected):
     (And(Atom(0, 0.25, above=False), Atom(0, 0.5)), "false"),
     (Or(Atom(0, 0.75, above=False), Atom(0, 0.25)), "true"),
     (Or(NOT_A, A), "true"),  # robustness |c - 0.5| >= 0
+    (And(A, Always(Atom(0, 0.25, above=False), 0, 1)), "false"),  # G[0,1] includes now
+    (Or(A, Eventually(Atom(0, 0.75, above=False), 0, 3)), "true"),
     (Always(Or(B, And(Atom(0, 0.25, above=False), A)), 0, None), "G[0,inf] c1 > 0.50"),
     (Eventually(And(B, Or(Atom(0, 0.75, above=False), Atom(0, 0.25))), 0, 5), "F[0,5] c1 > 0.50"),
 ])
@@ -135,3 +139,13 @@ def test_prune_tolerance_trades_agreement_for_size(traces, formulas):
 def test_simplify_rejects_unknown_modes():
     with pytest.raises(ValueError, match="mode"):
         simplify(A, "fast")
+
+
+def test_canonical_form_stays_in_the_grammar():
+    grammar = Grammar(n_concepts=2, max_horizon=T - 1, time_grid=(0, 1, 3, 7))
+    assert canonical(And(B, A), grammar) == And(A, B)
+    nested = Eventually(Eventually(A, 1, 3), 0, 3)  # merges to F[1,6], off the grid
+    assert canonical(nested) == Eventually(A, 1, 6)
+    assert canonical(nested, grammar) == nested
+    # equal robustness, so equal embeddings: one target for the policy
+    assert canonical(Or(B, Or(A, B))) == canonical(Or(A, B))

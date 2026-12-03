@@ -22,6 +22,7 @@ from torch_concepts.nn.modules.high.rules import (
     reconstruction_quality,
     reinforce_loss,
     robustness,
+    simplified_size,
 )
 
 T, C = 20, 2
@@ -96,7 +97,9 @@ def test_pretraining_reduces_nll_and_reconstructs(setup):
     before = reconstruction_quality(policy, embedding, formulas[:100])["similarity"]
     history = pretrain_policy(policy, embedding, formulas, epochs=15, batch_size=64)
     assert history[-1] < 0.75 * history[0]
-    assert reconstruction_quality(policy, embedding, formulas[:100])["similarity"] > before
+    quality = reconstruction_quality(policy, embedding, formulas[:100])
+    assert quality["similarity"] > before
+    assert quality["canonical"] >= quality["exact"]
 
 
 # --- REINFORCE ---------------------------------------------------------------
@@ -126,6 +129,18 @@ def test_reinforce_credits_each_rule_with_its_samples():
     assert log_prob.grad[0, 1, 0] < 0 < log_prob.grad[0, 1, 1]
 
 
+def test_size_penalty_prefers_shorter_rules_at_equal_loss():
+    log_prob = torch.zeros(1, 1, 2, requires_grad=True)
+    out = RuleDraws(torch.zeros(1, 1, 2), log_prob, torch.zeros_like(log_prob), [],
+                    sizes=torch.tensor([[[1.0, 9.0]]]))
+    losses = torch.full((1, 1, 2), 0.5)
+    reinforce_loss(losses, torch.ones(1, 1, 1), out, entropy_weight=0.0,
+                   size_weight=0.01).backward()
+    assert log_prob.grad[0, 0, 0] < 0 < log_prob.grad[0, 0, 1]
+    with pytest.raises(ValueError, match="sizes"):
+        reinforce_loss(losses, torch.ones(1, 1, 1), draws(log_prob), size_weight=0.01)
+
+
 def test_reinforce_needs_two_draws():
     with pytest.raises(ValueError, match="at least 2"):
         reinforce_loss(torch.zeros(1, 1, 1), torch.ones(1, 1, 1), draws(torch.zeros(1, 1, 1)))
@@ -141,6 +156,8 @@ def test_policy_rule_decoder_shapes(setup):
     assert tasks.shape == (5, 2) and rho.shape == (5, 2, 3, 4)
     assert out.task_probabilities.shape == (5, 2, 4) and out.log_prob.shape == (2, 3, 4)
     assert len(out.formulas) == 2 * 3 * 4
+    assert out.sizes.shape == (2, 3, 4)
+    assert out.sizes.flatten().tolist() == [simplified_size(f) for f in out.formulas]
     decoder.eval()
     tasks, rho, satisfaction, out = decoder(x, selection)
     assert out is None and rho.shape == (5, 2, 3)
@@ -196,7 +213,7 @@ def test_cmr_trains_with_a_policy_rule_decoder(setup):
         "temporal_concepts": random_traces(4, T, C),
         "robustness": torch.randn(4, 1),
     } for _ in range(2)]
-    learner = TemporalCMRLearner(model)
+    learner = TemporalCMRLearner(model, size_weight=0.01)
     output = model(batches[0]["inputs"]["x"])
     assert output.rule_draws is not None
     before = decoder.rule_embeddings.detach().clone()
@@ -215,6 +232,7 @@ def test_cmr_trains_with_a_policy_rule_decoder(setup):
     loader = DataLoader(batches, batch_size=None)
     trainer.fit(learner, loader, loader)
     assert "train/policy_loss" in trainer.callback_metrics
+    assert "train/rule_size" in trainer.callback_metrics
 
 
 def test_cmr_rejects_conflicting_decoders(setup):

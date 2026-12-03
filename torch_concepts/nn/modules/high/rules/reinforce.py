@@ -32,7 +32,7 @@ from .formula import Formula, format_formula
 from .interpreter import robustness
 from .policy import FormulaPolicy
 from .sampler import FormulaSampler
-from .simplify import simplify
+from .simplify import simplified_size, simplify
 
 
 @dataclass
@@ -47,6 +47,7 @@ class RuleDraws:
     log_prob: torch.Tensor  # (tasks, n_rules, K)
     entropy: torch.Tensor  # (tasks, n_rules, K)
     formulas: List[Formula]  # tasks * n_rules * K, in that order
+    sizes: Optional[torch.Tensor] = None  # (tasks, n_rules, K) simplified sizes
 
 
 def reinforce_loss(
@@ -55,6 +56,7 @@ def reinforce_loss(
     draws: RuleDraws,
     entropy_weight: float = 0.01,
     normalize: bool = True,
+    size_weight: float = 0.0,
 ) -> torch.Tensor:
     """REINFORCE surrogate whose gradient trains the rule embeddings.
 
@@ -66,6 +68,9 @@ def reinforce_loss(
         draws: The draws of the forward pass that produced ``losses``.
         entropy_weight: Weight of the entropy bonus (keeps exploring).
         normalize: Divide the advantages by their standard deviation.
+        size_weight: Cost per node of a draw's simplified formula
+            (``draws.sizes``), added to its loss so that, between draws
+            that fit equally well, the shorter rule wins.
 
     The baseline of each draw is the mean loss of the other ``K - 1`` draws
     of the same rule (leave-one-out), which keeps the estimator unbiased.
@@ -76,6 +81,10 @@ def reinforce_loss(
     weights = selection.detach()
     rule_loss = torch.einsum("btr,btk->trk", weights, losses.detach())
     rule_loss = rule_loss / weights.sum(0)[..., None].clamp_min(1e-8)
+    if size_weight:
+        if draws.sizes is None:
+            raise ValueError("size_weight needs the sizes of the draws.")
+        rule_loss = rule_loss + size_weight * draws.sizes.to(rule_loss)
     baseline = (rule_loss.sum(-1, keepdim=True) - rule_loss) / (draws_k - 1)
     advantage = rule_loss - baseline
     if normalize:
@@ -207,6 +216,8 @@ class PolicyRuleDecoder(nn.Module):
             log_prob=sample.log_prob.reshape(tasks, rules, draws_k),
             entropy=sample.entropy.reshape(tasks, rules, draws_k),
             formulas=sample.formulas,
+            sizes=torch.tensor([float(simplified_size(f)) for f in sample.formulas],
+                               device=values.device).reshape(tasks, rules, draws_k),
         )
         probabilities = per_draw.mean(-1)
         return AnnotatedTensor(probabilities, self._task_annotations), rho, satisfaction, draws

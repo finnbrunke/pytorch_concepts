@@ -26,6 +26,7 @@ the satisfaction of the given traces does not change. Its result is
 equivalent on those traces, not in general.
 """
 
+from functools import lru_cache
 from typing import Iterator, List, Optional
 
 import torch
@@ -58,6 +59,27 @@ def simplify(formula: Formula, mode: str = "boolean") -> Formula:
     while formula != previous:
         previous, formula = formula, _simplify(formula, boolean, free=True)
     return formula
+
+
+@lru_cache(maxsize=65536)
+def simplified_size(formula: Formula) -> int:
+    """Nodes of the boolean simplification: the size of the rule as it is read."""
+    return size(simplify(formula, "boolean"))
+
+
+def canonical(formula: Formula, grammar=None) -> Formula:
+    """The exact simplification, a canonical form for formulas with equal robustness.
+
+    With a ``grammar``, formulas whose simplification it cannot write (for
+    example merged windows off the time grid) are returned unchanged.
+    """
+    simplified = simplify(formula, "exact")
+    if grammar is not None:
+        try:
+            grammar.encode(simplified)
+        except ValueError:
+            return formula
+    return simplified
 
 
 def prune(
@@ -201,15 +223,25 @@ def _dominates(atom: Atom, part: Atom, conjunction: bool) -> bool:
 
 
 def _contradiction_or_tautology(terms, conjunction) -> Optional[Constant]:
-    """``c > a and c < b`` with ``a > b`` is never satisfied; ``c > a or c < b`` with ``a <= b`` always."""
-    atoms = {(t.concept, t.above): t.threshold for t in terms if isinstance(t, Atom)}
-    for (concept, above), threshold in atoms.items():
-        if not above or (concept, False) not in atoms:
-            continue
-        below = atoms[(concept, False)]
-        if conjunction and threshold > below:
+    """``c > a and c < b`` with ``a > b`` is never satisfied; ``c > a or c < b`` with ``a <= b`` always.
+
+    Atoms under a window starting at 0 also speak about the current step:
+    ``G[0,b] x`` implies ``x`` (in an ``and``) and ``x`` implies ``F[0,b] x``
+    (in an ``or``), so ``c > 0.5 and G[0,1] c < 0.25`` is ``false`` as well.
+    """
+    window = Always if conjunction else Eventually
+    now = [t for t in terms if isinstance(t, Atom)]
+    now += [t.child for t in terms
+            if isinstance(t, window) and t.start == 0 and isinstance(t.child, Atom)]
+    above = {}
+    below = {}
+    for atom in now:
+        side = above if atom.above else below
+        side.setdefault(atom.concept, []).append(atom.threshold)
+    for concept in above.keys() & below.keys():
+        if conjunction and max(above[concept]) > min(below[concept]):
             return Constant(False)
-        if not conjunction and threshold <= below:
+        if not conjunction and min(above[concept]) <= max(below[concept]):
             return Constant(True)
     return None
 

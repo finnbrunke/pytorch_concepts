@@ -45,8 +45,9 @@ class TemporalCMRLearner(pl.LightningModule):
     With a :class:`PolicyRuleDecoder`, training draws several formulas per
     rule: the task loss is averaged over the draws, and
     :func:`reinforce_loss` (weighted by ``policy_weight``, with entropy bonus
-    ``entropy_weight``) trains the rule embeddings. It also logs
-    ``train/policy_loss`` and ``train/rule_entropy``.
+    ``entropy_weight`` and cost ``size_weight`` per node of a simplified
+    rule) trains the rule embeddings. It also logs ``train/policy_loss``,
+    ``train/rule_entropy`` and ``train/rule_size``.
     """
 
     def __init__(
@@ -58,6 +59,7 @@ class TemporalCMRLearner(pl.LightningModule):
         concept_pos_weight: Optional[torch.Tensor] = None,
         policy_weight: float = 1.0,
         entropy_weight: float = 0.01,
+        size_weight: float = 0.0,
     ):
         super().__init__()
         if isinstance(model, ConceptMemoryReasonerTS) and model.rule_decoder is None:
@@ -72,6 +74,7 @@ class TemporalCMRLearner(pl.LightningModule):
         self.concept_source = concept_source
         self.policy_weight = policy_weight
         self.entropy_weight = entropy_weight
+        self.size_weight = size_weight
         labels = model.annotations.labels if model.annotations is not None else []
         types = [model.annotations.concept(name).type for name in labels]
         if concept_pos_weight is not None:
@@ -135,10 +138,12 @@ class TemporalCMRLearner(pl.LightningModule):
             per_draw = per_draw_task_loss(output.rule_draws, targets)
             task_loss = per_draw.mean()
             policy_loss = reinforce_loss(
-                per_draw, output.rule_selection, output.rule_draws, self.entropy_weight
+                per_draw, output.rule_selection, output.rule_draws, self.entropy_weight,
+                size_weight=self.size_weight,
             )
             self.log(f"{stage}/policy_loss", policy_loss, **options)
             self.log(f"{stage}/rule_entropy", output.rule_draws.entropy.mean(), **options)
+            self.log(f"{stage}/rule_size", output.rule_draws.sizes.mean(), **options)
         if output.concepts is None:
             concept_loss = task_loss.new_zeros(())
         else:

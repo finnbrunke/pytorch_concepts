@@ -68,12 +68,13 @@ def build_rule_decoder(args, annotations, task_names, length, train_loader):
                                   dim=args.embedding_dim)
     embedding.fit(formulas[: max(args.embedding_dim, len(formulas) // 4)])
     policy = FormulaPolicy(grammar, args.embedding_dim)
-    history = pretrain_policy(policy, embedding, formulas, epochs=args.pretrain_epochs)
+    history = pretrain_policy(policy, embedding, formulas, epochs=args.pretrain_epochs,
+                              canonicalize=not args.raw_targets)
     held_out = sampler.sample_many(200)
     quality = reconstruction_quality(policy, embedding, held_out)
     print(f"policy pretraining: NLL {history[0]:.2f} -> {history[-1]:.2f}; held-out "
-          f"reconstruction exact {quality['exact']:.2f}, similarity "
-          f"{quality['similarity']:.3f} ({time.time() - start:.0f}s)")
+          f"reconstruction exact {quality['exact']:.2f}, canonical {quality['canonical']:.2f}, "
+          f"similarity {quality['similarity']:.3f} ({time.time() - start:.0f}s)")
 
     return PolicyRuleDecoder(
         annotations, task_names, args.n_rules, policy, embedding=embedding,
@@ -111,6 +112,10 @@ def parse_args():
     parser.add_argument("--pretrain-epochs", type=int, default=30)
     parser.add_argument("--n-samples", type=int, default=8, help="formulas drawn per rule")
     parser.add_argument("--entropy-weight", type=float, default=0.01)
+    parser.add_argument("--size-weight", type=float, default=0.01,
+                        help="REINFORCE cost per node of a simplified rule")
+    parser.add_argument("--raw-targets", action="store_true",
+                        help="pretrain on formulas as sampled, not in canonical form")
     parser.add_argument("--concept-source", choices=("predicted", "ground_truth"),
                         default="ground_truth")
     parser.add_argument("--latent-size", type=int, default=32)
@@ -140,6 +145,7 @@ def main() -> None:
     )
     learner = TemporalCMRLearner(
         model, concept_source=args.concept_source, entropy_weight=args.entropy_weight,
+        size_weight=args.size_weight,
         concept_pos_weight=concept_pos_weight(loaders[0]) if args.pos_weight else None,
     )
     name = f"{args.dataset}_policy_cmr"
