@@ -653,4 +653,4 @@ Public names are exported from `torch_concepts.nn` and
 | 2026-12-03 | `c845c92` | Rules of any structure: grammar, interpreter, sampler, semantic embedding, policy, REINFORCE |
 | 2026-12-03 | `fe0313d` | Simplifier (exact/boolean) and data-driven pruning |
 | 2026-12-03 | `067c03b` | Rule size penalty, canonical pretraining targets, contradictions through windows |
-| 2026-12-03 | — | Policy sweep (`cluster/policy_sweep.sbatch`), `policy_report.json`, this README |
+| 2026-12-03 | `ceb5105` | Policy sweep (`cluster/policy_sweep.sbatch`), `policy_report.json`, this README |
