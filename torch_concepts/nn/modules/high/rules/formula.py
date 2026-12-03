@@ -6,7 +6,9 @@ comparison direction (``c > theta`` or ``c < theta``). The nodes are
 * :class:`Atom`: ``concept > threshold`` or ``concept < threshold``,
 * :class:`And` / :class:`Or`,
 * :class:`Eventually` / :class:`Always` over ``[start, end]`` time steps, with
-  ``end=None`` meaning "until the end of the trace".
+  ``end=None`` meaning "until the end of the trace",
+* :class:`Constant` (``true`` / ``false``), which the grammar never writes; it
+  only appears in simplified formulas (see :mod:`.simplify`).
 
 A formula is evaluated at time 0 (see :mod:`.interpreter`), so the usual
 "globally" of a rule is ``Always(..., 0, None)``.
@@ -54,7 +56,19 @@ class Always:
     end: Optional[int]
 
 
-Formula = Union[Atom, And, Or, Eventually, Always]
+@dataclass(frozen=True)
+class Constant:
+    """``true`` / ``false`` (robustness ``+inf`` / ``-inf``).
+
+    ``horizon`` keeps the signal length of the subformula it replaced, which
+    matters below windows that run to the end of the trace.
+    """
+
+    value: bool
+    horizon: int = 0
+
+
+Formula = Union[Atom, And, Or, Eventually, Always, Constant]
 TEMPORAL = (Eventually, Always)
 BINARY = (And, Or)
 
@@ -68,6 +82,8 @@ def horizon(formula: Formula) -> int:
     """
     if isinstance(formula, Atom):
         return 0
+    if isinstance(formula, Constant):
+        return formula.horizon
     if isinstance(formula, BINARY):
         return max(horizon(formula.left), horizon(formula.right))
     reach = formula.start if formula.end is None else formula.end
@@ -75,7 +91,7 @@ def horizon(formula: Formula) -> int:
 
 
 def depth(formula: Formula) -> int:
-    if isinstance(formula, Atom):
+    if isinstance(formula, (Atom, Constant)):
         return 1
     if isinstance(formula, BINARY):
         return 1 + max(depth(formula.left), depth(formula.right))
@@ -84,7 +100,7 @@ def depth(formula: Formula) -> int:
 
 def size(formula: Formula) -> int:
     """Number of nodes."""
-    if isinstance(formula, Atom):
+    if isinstance(formula, (Atom, Constant)):
         return 1
     if isinstance(formula, BINARY):
         return 1 + size(formula.left) + size(formula.right)
@@ -94,6 +110,8 @@ def size(formula: Formula) -> int:
 def atoms(formula: Formula) -> List[Atom]:
     if isinstance(formula, Atom):
         return [formula]
+    if isinstance(formula, Constant):
+        return []
     if isinstance(formula, BINARY):
         return atoms(formula.left) + atoms(formula.right)
     return atoms(formula.child)
@@ -108,6 +126,8 @@ def format_formula(formula: Formula, concept_names: Optional[Sequence[str]] = No
     def walk(node):
         if isinstance(node, Atom):
             return f"{name(node.concept)} {'>' if node.above else '<'} {node.threshold:.2f}"
+        if isinstance(node, Constant):
+            return "true" if node.value else "false"
         if isinstance(node, BINARY):
             word = "and" if isinstance(node, And) else "or"
             return f"({walk(node.left)} {word} {walk(node.right)})"
@@ -265,6 +285,8 @@ class Grammar:
         out: List[int] = []
 
         def walk(node):
+            if isinstance(node, Constant):
+                raise KeyError(node)
             if isinstance(node, Atom):
                 out.append(self.index(Token("atom", node)))
             elif isinstance(node, BINARY):

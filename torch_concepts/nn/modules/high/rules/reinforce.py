@@ -32,6 +32,7 @@ from .formula import Formula, format_formula
 from .interpreter import robustness
 from .policy import FormulaPolicy
 from .sampler import FormulaSampler
+from .simplify import simplify
 
 
 @dataclass
@@ -164,15 +165,19 @@ class PolicyRuleDecoder(nn.Module):
             return self.policy.greedy(flat).formulas
 
     def export_rules(self) -> List[dict]:
+        """Greedy rules: ``formula`` as computed, ``text`` of its boolean simplification."""
         names = self.annotations.labels
         rules = []
         for index, formula in enumerate(self.rulebook()):
             task, rule = divmod(index, self.n_rules)
+            simplified = simplify(formula, "boolean")
             rules.append({
                 "task": self.task_names[task],
                 "rule": rule,
                 "formula": formula,
-                "text": format_formula(formula, names),
+                "simplified": simplified,
+                "text": format_formula(simplified, names),
+                "raw_text": format_formula(formula, names),
             })
         return rules
 

@@ -16,13 +16,14 @@ semantics as :class:`STLRuleDecoder` and the MIT-BIH labels, so for example
 
 ``beta=None`` gives exact min/max; a positive ``beta`` uses the smooth
 operators of :mod:`.operators`, so every value receives a gradient.
+Constants (``+inf`` / ``-inf``) are only evaluated exactly.
 """
 
 from typing import Dict, Optional, Sequence
 
 import torch
 
-from .formula import Always, And, Atom, Eventually, Formula, Or
+from .formula import Always, And, Atom, Constant, Eventually, Formula, Or
 from .operators import smooth_max
 
 
@@ -57,6 +58,14 @@ def _signal(formula, concepts, beta, cache) -> torch.Tensor:
                              f"{concepts.shape[-1]}.")
         values = concepts[..., formula.concept] - formula.threshold
         signal = values if formula.above else -values
+    elif isinstance(formula, Constant):
+        if beta is not None:
+            raise ValueError("Constants are only evaluated exactly (beta=None).")
+        value = float("inf") if formula.value else float("-inf")
+        length = concepts.shape[1] - formula.horizon
+        if length < 1:
+            raise ValueError(f"Constant with horizon {formula.horizon} does not fit the traces.")
+        signal = concepts.new_full((concepts.shape[0], length), value)
     elif isinstance(formula, (And, Or)):
         left = _signal(formula.left, concepts, beta, cache)
         right = _signal(formula.right, concepts, beta, cache)

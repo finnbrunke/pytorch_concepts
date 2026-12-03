@@ -32,10 +32,11 @@ from torch_concepts.nn import (
     SemanticEmbedding,
     TemporalCMRLearner,
     concept_pos_weight,
+    format_formula,
     format_rule,
     pretrain_policy,
 )
-from torch_concepts.nn.modules.high.rules import reconstruction_quality
+from torch_concepts.nn.modules.high.rules import prune, reconstruction_quality, size
 
 _shared = importlib.import_module("examples.high_level.12_cmr_ts_training")
 _data = importlib.import_module("examples.high_level.14_cmr_ts_interpretability")
@@ -80,10 +81,17 @@ def build_rule_decoder(args, annotations, task_names, length, train_loader):
     )
 
 
-def print_rules(model, rulebook) -> None:
-    print("\nlearned rules (greedy decoding):")
+def print_rules(model, rulebook, traces) -> None:
+    """Greedy rules: as decoded, simplified (same satisfaction on every trace),
+    and pruned on the training traces (same satisfaction on those traces)."""
+    names = model.annotations.labels
+    print("\nlearned rules (greedy decoding; raw -> simplified -> pruned on train traces):")
     for rule in model.rule_decoder.export_rules():
-        print(f"  {rule['task']:<24} {rule['text']}")
+        pruned = prune(rule["formula"], traces)
+        print(f"  {rule['task']} / rule {rule['rule']}")
+        print(f"    raw        [{size(rule['formula']):>2}] {rule['raw_text']}")
+        print(f"    simplified [{size(rule['simplified']):>2}] {rule['text']}")
+        print(f"    pruned     [{size(pruned):>2}] {format_formula(pruned, names)}")
     if rulebook:
         print("\nreference rules:")
         for rule in rulebook:
@@ -143,7 +151,7 @@ def main() -> None:
     )
     trainer.fit(learner, loaders[0], loaders[1])
     trainer.test(learner, loaders[2], verbose=False)
-    print_rules(model, rulebook)
+    print_rules(model, rulebook, reference_traces(loaders[0], args.n_reference))
     print("\ntest metrics (majority-class accuracy in brackets):")
     for task, values in learner.test_metrics.items():
         auroc = f"{values['auroc']:.3f}" if "auroc" in values else "  n/a"
