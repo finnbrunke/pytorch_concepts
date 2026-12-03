@@ -11,6 +11,7 @@ from torchmetrics.functional.classification import (
     binary_f1_score,
 )
 
+from ..rules.reinforce import per_draw_task_loss, reinforce_loss
 from .cmrts import CMRTemporalOutput, ConceptMemoryReasonerTS, SequenceBlackBox
 
 
@@ -40,6 +41,12 @@ class TemporalCMRLearner(pl.LightningModule):
     task ``{stage}/{metric}/{task}`` for accuracy, F1 and AUROC, plus
     ``{stage}/{metric}_macro``. ``{stage}/majority_acc/{task}`` is the
     accuracy of always predicting the most common label, for reference.
+
+    With a :class:`PolicyRuleDecoder`, training draws several formulas per
+    rule: the task loss is averaged over the draws, and
+    :func:`reinforce_loss` (weighted by ``policy_weight``, with entropy bonus
+    ``entropy_weight``) trains the rule embeddings. It also logs
+    ``train/policy_loss`` and ``train/rule_entropy``.
     """
 
     def __init__(
@@ -49,6 +56,8 @@ class TemporalCMRLearner(pl.LightningModule):
         concept_weight: float = 1.0,
         concept_source: str = "predicted",
         concept_pos_weight: Optional[torch.Tensor] = None,
+        policy_weight: float = 1.0,
+        entropy_weight: float = 0.01,
     ):
         super().__init__()
         if isinstance(model, ConceptMemoryReasonerTS) and model.rule_decoder is None:
@@ -61,6 +70,8 @@ class TemporalCMRLearner(pl.LightningModule):
         self.learning_rate = learning_rate
         self.concept_weight = concept_weight
         self.concept_source = concept_source
+        self.policy_weight = policy_weight
+        self.entropy_weight = entropy_weight
         labels = model.annotations.labels if model.annotations is not None else []
         types = [model.annotations.concept(name).type for name in labels]
         if concept_pos_weight is not None:
@@ -115,14 +126,24 @@ class TemporalCMRLearner(pl.LightningModule):
         independent = stage == "train" and self.concept_source == "ground_truth"
         output = self(inputs, concept_values=concepts if independent else None)
         probabilities = output.tasks.tensor
-        task_loss = F.binary_cross_entropy(probabilities.clamp(1e-6, 1 - 1e-6), targets)
+        size = inputs.shape[0]
+        options = dict(on_step=False, on_epoch=True, batch_size=size)
+        if output.rule_draws is None:
+            task_loss = F.binary_cross_entropy(probabilities.clamp(1e-6, 1 - 1e-6), targets)
+            policy_loss = task_loss.new_zeros(())
+        else:
+            per_draw = per_draw_task_loss(output.rule_draws, targets)
+            task_loss = per_draw.mean()
+            policy_loss = reinforce_loss(
+                per_draw, output.rule_selection, output.rule_draws, self.entropy_weight
+            )
+            self.log(f"{stage}/policy_loss", policy_loss, **options)
+            self.log(f"{stage}/rule_entropy", output.rule_draws.entropy.mean(), **options)
         if output.concepts is None:
             concept_loss = task_loss.new_zeros(())
         else:
             concept_loss = self.concept_loss(output.concepts.tensor, concepts)
-        loss = task_loss + self.concept_weight * concept_loss
-        size = inputs.shape[0]
-        options = dict(on_step=False, on_epoch=True, batch_size=size)
+        loss = task_loss + self.concept_weight * concept_loss + self.policy_weight * policy_loss
         self.log(f"{stage}/loss", loss, prog_bar=stage != "test", **options)
         self.log(f"{stage}/task_loss", task_loss, **options)
         self.log(f"{stage}/concept_loss", concept_loss, **options)

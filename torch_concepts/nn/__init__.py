@@ -91,6 +91,16 @@ from .modules.high.models.cmrts import (
     SequenceEncoder,
 )
 from .modules.high.rules.snf import SNFConfig, SNFRuleDecoder, format_rule
+from .modules.high.rules import (
+    FormulaPolicy,
+    FormulaSampler,
+    Grammar,
+    PolicyRuleDecoder,
+    SemanticEmbedding,
+    format_formula,
+    pretrain_policy,
+    reinforce_loss,
+)
 from .modules.high.models.cmrts_learner import TemporalCMRLearner, concept_pos_weight
 from .modules.high.models.cmrts_evaluation import (
     collect_predictions,
@@ -238,6 +248,14 @@ __all__ = [
     "SNFConfig",
     "SNFRuleDecoder",
     "format_rule",
+    "Grammar",
+    "FormulaSampler",
+    "SemanticEmbedding",
+    "FormulaPolicy",
+    "PolicyRuleDecoder",
+    "format_formula",
+    "pretrain_policy",
+    "reinforce_loss",
     "TemporalCMRLearner",
     "concept_pos_weight",
     "SequenceBlackBox",

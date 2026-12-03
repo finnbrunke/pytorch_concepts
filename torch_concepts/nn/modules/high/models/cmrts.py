@@ -129,6 +129,7 @@ class CMRTemporalOutput:
     rule_satisfaction: Optional[torch.Tensor] = None
     tasks: Optional[AnnotatedTensor] = None
     tasks_with_rec: Optional[AnnotatedTensor] = None
+    rule_draws: Optional[object] = None  # RuleDraws of a PolicyRuleDecoder in training
 
     @property
     def rule_selector(self) -> torch.Tensor:
@@ -283,8 +284,10 @@ class ConceptMemoryReasonerTS(nn.Module):
 
     Concepts are predicted at every time step. Rule selection is global: the
     sequence encoder is pooled over time and produces one rule distribution per
-    task and sequence.     Pass ``rule_specs`` for fixed rules or ``snf_config`` for globally learned
-    one-clause separated-normal-form rules.
+    task and sequence. Pass ``rule_specs`` for fixed rules, ``snf_config`` for
+    globally learned one-clause separated-normal-form rules, or a ready
+    ``rule_decoder`` (e.g. a :class:`PolicyRuleDecoder`, whose rules are
+    embeddings decoded to STL formulas of any structure).
 
     Args:
         input_size: Number of features at each time step.
@@ -306,6 +309,8 @@ class ConceptMemoryReasonerTS(nn.Module):
             sample: a hard Gumbel-softmax sample in training (straight-through
             gradients) and the argmax in eval mode.
         selection_temperature: Gumbel-softmax temperature of the selection.
+        rule_decoder: A rule decoder module with ``n_rules`` rules per task,
+            used instead of ``rule_specs`` / ``snf_config``.
     """
 
     def __init__(
@@ -328,6 +333,7 @@ class ConceptMemoryReasonerTS(nn.Module):
         stl_smoothness: Optional[float] = 10.0,
         selection: str = "soft",
         selection_temperature: float = 1.0,
+        rule_decoder: Optional[nn.Module] = None,
     ):
         super().__init__()
         if isinstance(task_names, str):
@@ -354,8 +360,10 @@ class ConceptMemoryReasonerTS(nn.Module):
         self.latent_size = latent_size
         self.pooling = pooling
         self.rule_specs = rule_specs
-        if rule_specs is not None and snf_config is not None:
-            raise ValueError("Choose rule_specs or snf_config, not both.")
+        if sum(option is not None for option in (rule_specs, snf_config, rule_decoder)) > 1:
+            raise ValueError("Choose one of rule_specs, snf_config and rule_decoder.")
+        if rule_decoder is not None and getattr(rule_decoder, "n_rules", n_rules) != n_rules:
+            raise ValueError("rule_decoder.n_rules must equal n_rules.")
         self.encoder = SequenceEncoder(
             input_size=input_size,
             latent_size=latent_size,
@@ -372,7 +380,9 @@ class ConceptMemoryReasonerTS(nn.Module):
             len(self.task_names) * n_rules,
         )
         self.rule_decoder = (
-            SNFRuleDecoder(
+            rule_decoder
+            if rule_decoder is not None
+            else SNFRuleDecoder(
                 annotations,
                 self.task_names,
                 n_rules,
@@ -461,14 +471,15 @@ class ConceptMemoryReasonerTS(nn.Module):
                 axis=-1,
             )
         tasks = None
+        draws = None
         if self._discrete is not None:
             selector, rule_robustness, rule_satisfaction, tasks = self._discrete(
                 decoder_concepts, selector
             )
         elif self.rule_decoder is not None:
-            tasks, rule_robustness, rule_satisfaction = self.rule_decoder(
-                decoder_concepts, selector
-            )
+            decoded = self.rule_decoder(decoder_concepts, selector)
+            tasks, rule_robustness, rule_satisfaction = decoded[:3]
+            draws = decoded[3] if len(decoded) > 3 else None
         else:
             rule_robustness = None
             rule_satisfaction = None
@@ -479,6 +490,7 @@ class ConceptMemoryReasonerTS(nn.Module):
             rule_robustness=rule_robustness,
             rule_satisfaction=rule_satisfaction,
             tasks=tasks,
+            rule_draws=draws,
         )
 
 
